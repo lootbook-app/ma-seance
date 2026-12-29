@@ -1,7 +1,7 @@
 'use strict';
 {
 /* ───────── Outils ───────── */
-const VERSION = 5; // même numéro que CACHE dans sw.js
+const VERSION = 6; // même numéro que CACHE dans sw.js
 const KEY = 'ma-seance-v1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -857,6 +857,6 @@ if (!framed && 'serviceWorker' in navigator && /^https:|^http:\/\/localhost/.tes
     nouvelle = true; plusTard = 0; annonce();
   });
   document.addEventListener('visibilitychange', chercher); addEventListener('online', chercher);
-  setInterval(chercher, 3 * 6e4); setInterval(annonce, 1000);
+  setInterval(chercher, 6e4); setInterval(annonce, 1000);
 }
 }
