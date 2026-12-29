@@ -1,7 +1,7 @@
 'use strict';
 {
 /* ───────── Outils ───────── */
-const VERSION = 4; // même numéro que CACHE dans sw.js
+const VERSION = 5; // même numéro que CACHE dans sw.js
 const KEY = 'ma-seance-v1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -125,7 +125,7 @@ function fusion(l, r, premiere) {
   return r;
 }
 nuage = creerNuage({
-  url: NUAGE_URL, cle: NUAGE_CLE, lire: pourNuage, fusion,
+  url: NUAGE_URL, cle: NUAGE_CLE, lire: () => ({ ...pourNuage(), app: VERSION }), fusion,
   ecrire(d) {
     const c = clean(d); if (!c) return false;
     c.timer = c.active && S.active?.id === c.active.id ? S.timer : null;
@@ -254,7 +254,7 @@ const rappel = () => {
   if (!nuage.actif || c?.connecte || framed || (isIOS && !standalone)) return '';
   return `<section class="but"><div style="flex:1"><h3>${c ? 'Sauvegarde arrêtée' : 'Mets tes séances à l’abri'}</h3><p class="mute">${c ? 'Reconnecte-toi pour qu’elle reprenne.' : 'Crée un compte pour ne rien perdre si tu supprimes l’appli.'}</p></div><button class="btn" data-a="go" data-h="reglages">${c ? 'Me connecter' : 'Créer'}</button></section>`;
 };
-let nouvelle = false;
+let nouvelle = false, plusTard = 0, touche = 0;
 const install = () => {
   if (framed || standalone || !isIOS) return '';
   return `<section class="note"><h2>Installe-la avant de commencer</h2><ol>
@@ -728,7 +728,7 @@ const ACT = {
     save(); sheet.close(); render();
   },
   revenir(d) { D = null; S.active.items.splice(+d.i, 1); sync(); save(); sheet.close(); render(); },
-  maj() { location.reload(); },
+  maj() { save(); location.reload(); },
   async cherche() {
     try { const r = await navigator.serviceWorker?.getRegistration(); if (!r) return toast('Installe d’abord l’appli sur ton écran d’accueil.'); await r.update(); if (!r.installing && !r.waiting && !nouvelle) toast('Tu as la dernière version'); else if (!nouvelle) toast('Mise à jour en téléchargement…'); }
     catch { toast('Pas de réseau. Réessaie plus tard.'); }
@@ -837,14 +837,26 @@ load();
 dernier = JSON.stringify(pourNuage());
 render();
 nuage.sync();
+// Mises à jour : cherchées pendant que l'appli est ouverte, puis proposées dans une fenêtre
+function annonce() {
+  if (!nouvelle || document.hidden || sheet.open || Date.now() < plusTard || Date.now() - touche < 1200 || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+  open(title('Nouvelle version disponible', S.active ? 'Ta séance en cours et ton chrono sont gardés.' : 'Tes séances sont gardées.') +
+    '<button class="btn main" data-a="maj">Mettre à jour</button><button class="btn ghost" data-a="close">Plus tard</button>', () => { plusTard = Date.now() + 36e5; render(); });
+}
+document.addEventListener('pointerdown', () => { touche = Date.now(); }, true);
+try {
+  const v = localStorage.getItem(KEY + '-version'); localStorage.setItem(KEY + '-version', VERSION);
+  if (v && +v < VERSION) toast('L’appli est à jour (version ' + VERSION + ')');
+} catch {}
 if (!framed && 'serviceWorker' in navigator && /^https:|^http:\/\/localhost/.test(location.href)) {
-  const avant = !!navigator.serviceWorker.controller; let reg = null;
+  let avant = !!navigator.serviceWorker.controller, reg = null;
+  const chercher = () => { if (!document.hidden) reg?.update().catch(() => {}); };
   navigator.serviceWorker.register('sw.js').then(r => { reg = r; }).catch(() => {});
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!avant) return; // toute première installation
-    nouvelle = true;
-    if (!sheet.open && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) render();
+    if (!avant) { avant = true; return; } // toute première installation
+    nouvelle = true; plusTard = 0; annonce();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) reg?.update().catch(() => {}); });
+  document.addEventListener('visibilitychange', chercher); addEventListener('online', chercher);
+  setInterval(chercher, 3 * 6e4); setInterval(annonce, 1000);
 }
 }

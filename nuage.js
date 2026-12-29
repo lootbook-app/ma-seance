@@ -13,8 +13,8 @@ function creerNuage({ url, cle, lire, ecrire, fusion, change }) {
   const dire = e => { if (e !== etat) { etat = e; change(); } };
   const erreur = (code, message) => Object.assign(new Error(message ?? code), { code });
 
-  // La base range les champs dans un autre ordre : on compare sans en tenir compte
-  const trie = d => JSON.stringify(d, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
+  // La base range les champs dans un autre ordre : on compare sans en tenir compte, ni de la version de l'appli
+  const trie = d => JSON.stringify(d, (k, v) => k === 'app' ? undefined : v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
 
   async function appel(chemin, { method = 'GET', corps, jeton, prefer } = {}) {
     const stop = new AbortController(), t = setTimeout(() => stop.abort(), 15000);
@@ -47,8 +47,9 @@ function creerNuage({ url, cle, lire, ecrire, fusion, change }) {
         if (!r || !ecrire(r)) throw erreur('illisible');
         C.aEnvoyer = trie(lire()) !== trie(loin.data); C.rev = loin.rev; garder();
       }
-      if (loin && !C.aEnvoyer) return;
-      const avant = n, data = lire(), rev = loin ? loin.rev + 1 : 1;
+      const data = lire();
+      if (loin && !C.aEnvoyer && !((loin.data.app | 0) < data.app)) return; // après une mise à jour, on note aussi la nouvelle version
+      const avant = n, rev = loin ? loin.rev + 1 : 1;
       try {
         const ok = loin ? await table(`?user_id=eq.${C.uid}&rev=eq.${loin.rev}`, { method: 'PATCH', corps: { data, rev }, prefer: 'return=representation' })
           : await table('', { method: 'POST', corps: { data, rev }, prefer: 'return=representation' });
