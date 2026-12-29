@@ -83,7 +83,81 @@ function load() {
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); stored = true; } catch { stored = false; }
+  const j = JSON.stringify(pourNuage()); // le chrono seul ne compte pas comme une modification
+  if (j !== dernier) { dernier = j; nuage?.modifie(); }
 }
+
+/* ───────── Sauvegarde en ligne ───────── */
+let nuage = null, dernier = '';
+const pourNuage = () => clean({ ...S, timer: null });
+const sansId = d => JSON.stringify([d.sessions, d.logs, d.prefs], (k, v) => ['id', 'sid', 'xid'].includes(k) ? undefined : v);
+// l = ce téléphone, r = en ligne. Rien de ce qui a été noté n'est jeté.
+function fusion(l, r, premiere) {
+  l = clean(l); r = clean(r); if (!r) return null;
+  const neuf = first();
+  if (premiere && !l.active && sansId(l) === sansId(clean(neuf))) return r; // appli tout juste installée
+  const vrais = [...l.logs.filter(x => !x.seed), ...(l.active ? [l.active] : [])], servi = new Set(vrais.flatMap(x => x.items.map(i => i.xid)));
+  if (premiere) { // les identifiants diffèrent après une réinstallation : on rapproche par le nom
+    const deBase = new Set(neuf.sessions.flatMap(s => s.ex.map(x => norm(x.name)))), ids = {};
+    for (const s of l.sessions) {
+      let t = r.sessions.find(o => o.id === s.id) ?? r.sessions.find(o => norm(o.name) === norm(s.name));
+      const utiles = s.ex.filter(x => servi.has(x.id) || !deBase.has(norm(x.name)));
+      if (!t) { if (!utiles.length) continue; t = { ...s, ex: [] }; r.sessions.push(t); }
+      ids[s.id] = t.id;
+      for (const x of s.ex) {
+        const y = t.ex.find(o => o.id === x.id) ?? t.ex.find(o => norm(o.name) === norm(x.name));
+        if (y) ids[x.id] = y.id; else if (utiles.includes(x)) t.ex.push(x);
+      }
+    }
+    for (const g of [...l.logs, ...(l.active ? [l.active] : [])]) { g.sid = ids[g.sid] ?? g.sid; g.items.forEach(i => { i.xid = ids[i.xid] ?? i.xid; }); }
+  } else {
+    r.sessions = [...l.sessions, ...r.sessions.filter(o => !l.sessions.some(s => s.id === o.id))]; r.prefs = l.prefs;
+  }
+  const connus = new Set(r.logs.flatMap(g => g.items.map(i => i.xid))), M = new Map(r.logs.map(g => [g.id, g]));
+  for (const g of l.logs) {
+    if (g.seed && !M.has(g.id)) { g.items = g.items.filter(i => !connus.has(i.xid)); if (!g.items.length) continue; }
+    M.set(g.id, g);
+  }
+  r.logs = [...M.values()].sort((a, b) => a.start - b.start);
+  r.active = [l.active, r.active].find(a => a && !M.has(a.id)) ?? null;
+  return r;
+}
+nuage = creerNuage({
+  url: NUAGE_URL, cle: NUAGE_CLE, lire: pourNuage, fusion,
+  ecrire(d) {
+    const c = clean(d); if (!c) return false;
+    c.timer = c.active && S.active?.id === c.active.id ? S.timer : null;
+    S = c; dernier = JSON.stringify(pourNuage());
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {}
+    if (!sheet.open && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) render();
+    return true;
+  },
+  change() { const b = $('#nuage'); if (b && !b.contains(document.activeElement)) b.outerHTML = blocNuage(); }
+});
+const ETATS = { ok: 'Tout est sauvegardé en ligne.', attente: 'En attente de réseau. Tout est gardé dans le téléphone et partira tout seul.', reconnexion: 'Reconnecte-toi pour que la sauvegarde reprenne. Rien n’est perdu sur ce téléphone.', illisible: 'La sauvegarde en ligne n’a pas pu être lue. Rien n’a été remplacé.' };
+function blocNuage() {
+  if (!nuage.actif) return '';
+  const c = nuage.compte;
+  const form = `<form id="fcompte" class="stack"><label>E-mail<input id="cmail" type="email" name="email" autocomplete="username" autocapitalize="off" required value="${esc(c?.email ?? '')}"></label>
+    <label>Mot de passe<input id="cpass" type="password" name="password" autocomplete="current-password" minlength="8" required></label>
+    <p id="cmsg" class="warn small" role="alert" hidden></p>
+    <button class="btn main" value="in">Me connecter</button>${c ? '' : '<button class="btn" value="up">Créer mon compte</button>'}</form>`;
+  return `<div class="lab" id="nuage">Sauvegarde en ligne${c?.connecte
+    ? `<p class="mute small" style="font-weight:400">${ETATS[c.etat]}<br>Compte : ${esc(c.email)}</p><button class="btn ghost" data-a="deco">Me déconnecter</button>`
+    : `<p class="mute small" style="font-weight:400">${c ? ETATS.reconnexion : 'Avec un compte, tu retrouves tout même si tu supprimes l’appli ou changes de téléphone. Mot de passe : 8 caractères au moins, laisse l’iPhone le retenir.'}</p>${form}`}</div>`;
+}
+const REFUS = { invalid_credentials: 'E-mail ou mot de passe incorrect.', user_already_exists: 'Ce compte existe déjà. Touche « Me connecter ».', email_exists: 'Ce compte existe déjà. Touche « Me connecter ».', weak_password: 'Mot de passe trop simple. Essaie plus long.', email_address_invalid: 'Cette adresse e-mail n’est pas acceptée.', validation_failed: 'Vérifie ton adresse e-mail.', signup_disabled: 'La création de compte est fermée.', email_not_confirmed: 'Ce compte attend une confirmation par e-mail.', over_request_rate_limit: 'Trop d’essais. Attends quelques minutes.', over_email_send_rate_limit: 'Trop d’essais. Attends une heure.' };
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'fcompte') return;
+  e.preventDefault();
+  const f = e.target, up = e.submitter?.value === 'up', m = $('#cmsg'), b = [...f.querySelectorAll('button')];
+  b.forEach(x => { x.disabled = true; }); m.hidden = true;
+  try {
+    await nuage[up ? 'inscrire' : 'connecter']($('#cmail').value.trim(), $('#cpass').value);
+    document.activeElement?.blur(); render();
+    toast(nuage.compte?.etat === 'ok' ? 'Connecté. Tes données sont en ligne.' : 'Connecté. La sauvegarde suivra.');
+  } catch (x) { m.textContent = REFUS[x.code] ?? (x.http ? 'Le service a refusé. Réessaie plus tard.' : 'Pas de réponse. Vérifie ton réseau.'); m.hidden = false; b.forEach(y => { y.disabled = false; }); }
+});
 
 const session = id => S.sessions.find(s => s.id === id);
 const short = n => String(n ?? '').replace(/^\s*s[ée]ance\s*\d*\s*[–—:.-]*\s*/i, '').trim();
@@ -141,6 +215,11 @@ function render(topOfPage) {
 /* ───────── Vues ───────── */
 const head = (t, back, extra = '') => `<header class="head">${back ? `<button class="ico" data-a="go" data-h="${back}" aria-label="Retour">${ico('back')}</button>` : ''}<h1>${esc(t)}</h1>${extra}</header>`;
 
+const rappel = () => {
+  const c = nuage.compte;
+  if (!nuage.actif || c?.connecte || framed || (isIOS && !standalone)) return '';
+  return `<section class="but"><div style="flex:1"><h3>${c ? 'Sauvegarde arrêtée' : 'Mets tes séances à l’abri'}</h3><p class="mute">${c ? 'Reconnecte-toi pour qu’elle reprenne.' : 'Crée un compte pour ne rien perdre si tu supprimes l’appli.'}</p></div><button class="btn" data-a="go" data-h="reglages">${c ? 'Me connecter' : 'Créer'}</button></section>`;
+};
 const install = () => {
   if (framed || standalone || !isIOS) return '';
   return `<section class="note"><h2>Installe-la avant de commencer</h2><ol>
@@ -156,12 +235,12 @@ const VIEWS = {
     const s = tabSession(), warn = install() + (stored ? '' : '<section class="note"><h2>Rien n’est enregistré ici</h2><p>Ce navigateur bloque la mémoire de la page. Ouvre l’appli normalement, hors navigation privée.</p></section>');
     const more = '<div class="stack" style="margin-top:12px"><button class="btn wide" data-a="addSession">Créer une séance</button><button class="btn ghost wide" data-a="go" data-h="importer">Coller mon programme</button></div>';
     const top = `${warn}<header class="titre"><div><h1>${esc(S.prefs.titre)}</h1>${S.prefs.motto ? `<p class="mute">${esc(S.prefs.motto)}</p>` : ''}</div><button class="ico" data-a="go" data-h="reglages" aria-label="Réglages">${ico('gear')}</button></header>`;
-    if (!s) return top + '<div class="empty"><h2>Crée ta première séance</h2><p>Ajoute tes exercices un par un, ou colle ton programme d’un coup.</p></div>' + more;
+    if (!s) return top + rappel() + '<div class="empty"><h2>Crée ta première séance</h2><p>Ajoute tes exercices un par un, ou colle ton programme d’un coup.</p></div>' + more;
     const L = work(), live = L === S.active, all = L.items.flatMap(x => x.reps), n = all.filter(r => r != null).length, pc = all.length ? Math.round(n / all.length * 100) : 0, l = lastOf(s.id);
     return `${top}
       <div class="onglets" role="group" aria-label="Séances">${S.sessions.map((x, i) => `<button id="t-${x.id}" data-a="tab" data-id="${x.id}" aria-pressed="${x === s}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${DESSINS.onglet(norm(x.name))}"/></svg><span><b>S${i + 1}</b>${esc(x.name || 'Séance')}${S.active?.sid === x.id ? '<i> en cours</i>' : ''}</span></button>`).join('')}</div>
       <section class="ban ${img ? 'perso' : ''}">${img ? `<img src="${esc(img)}" alt="">` : DESSINS.banniere}<div><h2>Séance ${S.sessions.indexOf(s) + 1}${s.name ? ` – <em>${esc(s.name)}</em>` : ''}</h2>${s.focus ? `<p>${esc(s.focus)}</p>` : ''}${l ? `<p class="mute small">Faite ${ago(l.start)}</p>` : ''}<button class="lien" data-a="go" data-h="modif-${s.id}">${ico('pen')}Modifier</button></div></section>
-      ${s.goal ? `<section class="but">${ico('cible')}<div><h3>Objectif de la séance</h3><p class="mute">${esc(s.goal)}</p></div></section>` : ''}
+      ${rappel()}${s.goal ? `<section class="but">${ico('cible')}<div><h3>Objectif de la séance</h3><p class="mute">${esc(s.goal)}</p></div></section>` : ''}
       ${L.items.length ? cards(L) + `<div class="suivi"><section><h3>Suivi de séance</h3><div class="row"><svg class="rond" viewBox="0 0 80 80" role="img" aria-label="${pc} % des séries notées"><circle cx="40" cy="40" r="34"/><circle class="v" cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="${pc} 100" ${pc ? '' : 'style="display:none"'}/><text x="40" y="46" text-anchor="middle">${pc}%</text></svg>
         <p class="small"><span class="mute">${live ? 'Durée' : 'Durée estimée'}</span><br><b id="dur">${live ? '' : estim(s) + ' min'}</b><br><span class="mute">${n} / ${plur(all.length, 'série')}</span></p></div></section>
         <button class="btn main" data-a="finish" ${n ? '' : 'disabled'}>${ico('ok')}Séance terminée</button></div>
@@ -234,8 +313,9 @@ const VIEWS = {
       <div class="lab">Repos par défaut des nouveaux exercices<div class="step s"><button data-a="defRest" data-d="-15" aria-label="Moins 15 secondes">−15</button><output>${mmss(S.prefs.rest)}</output><button data-a="defRest" data-d="15" aria-label="Plus 15 secondes">+15</button></div></div>
       <div class="lab">Son à la fin du repos<div class="seg" role="group"><button data-a="sound" data-v="1" aria-pressed="${S.prefs.sound}">Activé</button><button data-a="sound" data-v="" aria-pressed="${!S.prefs.sound}">Coupé</button></div>
       <p class="mute small" style="font-weight:400">Garde l’appli ouverte pendant le repos : écran verrouillé, l’iPhone l’empêche de sonner. Le chrono reste juste quand tu reviens.</p></div>
-      <div class="lab">Sauvegarde<p class="mute small" style="font-weight:400">Tout est rangé dans ce téléphone, nulle part ailleurs. Si tu supprimes l’appli ou changes d’iPhone, il te faut une sauvegarde.</p>
-      <div class="stack">${framed ? '' : '<button class="btn main" data-a="backup">Enregistrer une sauvegarde</button>'}<button class="btn" data-a="copyBackup">Copier la sauvegarde</button><button class="btn" data-a="go" data-h="importer">Coller une sauvegarde ou un programme</button>
+      ${blocNuage()}
+      <div class="lab">${nuage.actif ? 'Copie manuelle' : 'Sauvegarde'}<p class="mute small" style="font-weight:400">${nuage.actif ? 'Facultatif si tu as un compte. L’image de la bannière, elle, reste dans ce téléphone.' : 'Tout est rangé dans ce téléphone, nulle part ailleurs. Si tu supprimes l’appli ou changes d’iPhone, il te faut une sauvegarde.'}</p>
+      <div class="stack">${framed ? '' : '<button class="btn" data-a="backup">Enregistrer une sauvegarde</button>'}<button class="btn" data-a="copyBackup">Copier la sauvegarde</button><button class="btn" data-a="go" data-h="importer">Coller une sauvegarde ou un programme</button>
       <label class="btn fichier">Ouvrir un fichier de sauvegarde<input id="file" type="file" accept=".json,application/json"></label></div></div>
       <button class="btn ghost warn" data-a="wipe">Tout effacer</button></div>`;
   },
@@ -622,8 +702,9 @@ const ACT = {
   copyAsk: () => copy(ASK, 'Demande copiée. Colle-la dans ChatGPT.'),
   import() { if (!found?.list) return; const u = shot(), n = found.list.length; importList(found.list); sync(); tab = match(found.list[0])?.id ?? null; found = null; save(); go('accueil'); toast(n > 1 ? n + ' séances ajoutées' : 'Séance ajoutée', u); },
   restore() { if (!found?.backup) return; const u = shot(); S = found.backup; found = null; save(); go('accueil'); toast('Sauvegarde restaurée', u); },
-  wipe() { open(title('Tout effacer ?', 'Tes séances, ton historique et tes courbes disparaissent de ce téléphone.') + '<button class="btn" data-a="close">Garder mes données</button><button class="btn main" data-a="wipeOk">Tout effacer</button>'); },
+  wipe() { open(title('Tout effacer ?', 'Tes séances, ton historique et tes courbes disparaissent de ce téléphone' + (nuage.compte ? ' et de ta sauvegarde en ligne.' : '.')) + '<button class="btn" data-a="close">Garder mes données</button><button class="btn main" data-a="wipeOk">Tout effacer</button>'); },
   wipeOk() { const u = shot(); S = { v: 2, sessions: [], logs: [], active: null, timer: null, prefs: { ...PREFS } }; tab = null; save(); sheet.close(); go('accueil'); toast('Tout est effacé', u); },
+  deco() { nuage.quitter(); render(); toast('Déconnecté. Tes données restent dans ce téléphone.'); },
   noImg() { img = ''; try { localStorage.removeItem(KEY + '-img'); } catch {} render(); },
   undo() { if (!snap) return; const { j, h } = snap; S = clean(JSON.parse(j)); snap = null; $('#toast').hidden = true; save(); restKey = ''; go(h); }
 };
@@ -666,6 +747,8 @@ addEventListener('hashchange', () => { pick = null; if (sheet.open) sheet.close(
 addEventListener('storage', e => { if (e.key === KEY && e.newValue) { try { S = clean(JSON.parse(e.newValue)) ?? S; render(); } catch {} } });
 
 load();
+dernier = JSON.stringify(pourNuage());
 render();
+nuage.sync();
 if (!framed && 'serviceWorker' in navigator && /^https:|^http:\/\/localhost/.test(location.href)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

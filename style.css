@@ -155,3 +155,4 @@ textarea{min-height:190px;resize:vertical;line-height:1.5}
 .resting #toast{bottom:auto;top:calc(var(--top) + 74px)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}
 body:has(dialog[open]){overflow:hidden}
+.warn{color:var(--redlit)}
