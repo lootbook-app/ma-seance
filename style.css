@@ -70,7 +70,8 @@ main{max-width:620px;margin:0 auto;padding:0 16px 130px}
 .charge{min-height:44px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);font-weight:600;display:inline-flex;align-items:center;gap:8px}
 .charge svg{width:16px;height:16px;fill:none;stroke:var(--mute);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .memo{margin:-4px 0 12px;font-size:15px;color:var(--mute);overflow-wrap:anywhere}
-.astuce{margin:-2px 0 10px}
+.conseil{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin:-2px 0 12px}.conseil p{flex:1 1 150px}.conseil .btn{min-height:44px;padding:0 16px;color:var(--greenlit)}
+.chauffe{font-size:15px;text-align:start;margin:-6px 0 6px}.chauffe span{overflow-wrap:anywhere}
 .sets{display:grid;gap:8px}
 .set{min-height:62px;border-radius:14px;border:1.5px solid #3a3943;background:var(--bg);display:grid;align-content:center;justify-items:center;line-height:1.15;color:var(--mute);font-weight:600}
 .set small{font-size:13px;font-weight:400}.set.next{background:var(--red);border-color:var(--red);color:#fff}
@@ -158,3 +159,5 @@ body:has(dialog[open]){overflow:hidden}
 .warn{color:var(--redlit)}
 .court{min-height:84px}.choix{display:grid;gap:8px}label.fin{display:grid}
 .set b i{font-style:normal;font-size:15px;margin-left:2px}
+.facts.bilan{margin:0;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr}.facts.bilan div{background:var(--iron)}.facts.bilan b{white-space:nowrap}.disques{margin-top:10px;font-weight:400}.disques b{font-size:19px}#dq .lien{font-size:15px}
+.neuf{display:grid;gap:12px}.neuf li{padding-left:16px;border-left:3px solid var(--red)}

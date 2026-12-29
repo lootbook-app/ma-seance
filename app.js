@@ -1,13 +1,14 @@
 'use strict';
 {
 /* ───────── Outils ───────── */
-const VERSION = 7; // même numéro que CACHE dans sw.js
+const VERSION = 8; // même numéro que CACHE dans sw.js
 const KEY = 'ma-seance-v1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
 const num = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0; };
 const fr = n => String(Math.round(n * 100) / 100).replace('.', ',');
+const grand = n => String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 const plur = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
@@ -35,7 +36,8 @@ const ico = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 /* ───────── Données ───────── */
 const newEx = o => ({ id: uid(), name: '', load: 0, unit: 'kg', sets: 3, rest: S?.prefs.rest ?? 120, note: '', lo: 0, hi: 0, ...o });
 let S = null, stored = true;
-const PREFS = { rest: 120, sound: true, titre: 'Programme musculation', motto: 'Objectif physique type Toji' };
+const BARRES = [10, 15, 20];
+const PREFS = { rest: 120, sound: true, titre: 'Programme musculation', motto: 'Objectif physique type Toji', barre: 20 };
 
 function first() {
   const ex = [
@@ -60,14 +62,14 @@ function clean(d) {
   const id = v => /^[a-z0-9]{4,20}$/.test(v) ? v : uid(), unit = u => UNITS[u] ? u : 'kg';
   const ex = x => ({ id: id(x.id), name: String(x.name ?? 'Exercice').slice(0, 80), load: num(x.load), unit: unit(x.unit), sets: clamp(x.sets | 0, 1, 12), rest: clamp(x.rest | 0, 0, 900), note: String(x.note ?? '').slice(0, 300), lo: clamp(x.lo | 0, 0, 900), hi: clamp(x.hi | 0, 0, 900), ...(x.sec ? { sec: true } : {}) });
   const it = x => ({ xid: id(x.xid), name: String(x.name ?? 'Exercice').slice(0, 80), load: num(x.load), unit: unit(x.unit), rest: clamp(x.rest | 0, 0, 900), reps: (Array.isArray(x.reps) ? x.reps : []).slice(0, 12).map(r => r == null ? null : clamp(r | 0, 0, 999)),
-    ...(x.sec ? { sec: true } : {}), ...(x.sub ? { sub: id(x.sub) } : {}), ...(Array.isArray(x.loads) && x.loads.some(v => v != null) ? { loads: x.loads.slice(0, 12).map(v => v == null ? null : num(v)) } : {}) });
+    ...(x.sec ? { sec: true } : {}), ...(x.sub ? { sub: id(x.sub) } : {}), ...(Array.isArray(x.warm) && x.warm.length ? { warm: x.warm.slice(0, 8).map(w => [num(w?.[0]), clamp(w?.[1] | 0, 1, 999)]) } : {}), ...(Array.isArray(x.loads) && x.loads.some(v => v != null) ? { loads: x.loads.slice(0, 12).map(v => v == null ? null : num(v)) } : {}) });
   const log = l => ({ id: id(l.id), sid: id(l.sid), name: String(l.name ?? 'Séance').slice(0, 80), start: +l.start || 0, end: +l.end || 0, ...(l.seed ? { seed: true } : {}), ...(l.note ? { note: String(l.note).slice(0, 500) } : {}), items: (l.items ?? []).map(it) });
   return {
     v: 2, sessions: d.sessions.map(s => ({ id: id(s.id), name: short(s.name).slice(0, 80), focus: String(s.focus ?? '').slice(0, 120), goal: String(s.goal ?? '').slice(0, 160), ex: (s.ex ?? []).map(ex) })),
-    logs: d.logs.map(log).sort((a, b) => a.start - b.start), active: d.active ? { ...log(d.active), cur: d.active.cur | 0 } : null,
+    logs: d.logs.map(log).sort((a, b) => a.start - b.start), active: d.active ? { ...log(d.active), cur: d.active.cur | 0, ...(+d.active.last ? { last: +d.active.last } : {}) } : null,
     timer: d.timer && +d.timer.end ? { end: +d.timer.end, dur: +d.timer.dur || 120, rang: !!d.timer.rang } : null,
     prefs: { rest: clamp(d.prefs?.rest | 0, 0, 900) || 120, sound: d.prefs?.sound !== false,
-      titre: String(d.prefs?.titre ?? PREFS.titre).slice(0, 60), motto: String(d.prefs?.motto ?? PREFS.motto).slice(0, 60) }
+      titre: String(d.prefs?.titre ?? PREFS.titre).slice(0, 60), motto: String(d.prefs?.motto ?? PREFS.motto).slice(0, 60), barre: BARRES.includes(d.prefs?.barre) ? d.prefs.barre : 20 }
   };
 }
 function load() {
@@ -220,6 +222,14 @@ function nextSession() {
   const last = S.logs.findLast(l => !l.seed && session(l.sid));
   return last ? S.sessions[(S.sessions.findIndex(s => s.id === last.sid) + 1) % S.sessions.length] : S.sessions[0];
 }
+// Semaines d'affilée avec au moins une séance ; la semaine en cours ne casse pas la série
+function suite() {
+  const lundi = t => { const d = new Date(t); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.toDateString(); };
+  const W = new Set(S.logs.filter(l => l.start).map(l => lundi(l.start))), d = new Date(); let n = 0;
+  if (!W.has(lundi(d))) d.setDate(d.getDate() - 7);
+  while (W.has(lundi(d))) { n++; d.setDate(d.getDate() - 7); }
+  return n;
+}
 const lastOf = sid => S.logs.findLast(l => l.sid === sid && !l.seed);
 
 /* ───────── Navigation ───────── */
@@ -291,7 +301,7 @@ const VIEWS = {
   log(id) {
     const L = S.logs.find(l => l.id === id); if (!L) return null;
     return `<header class="sticky"><button class="ico" data-a="go" data-h="historique" aria-label="Retour">${ico('back')}</button><div class="t"><h1>${esc(L.name)}</h1><p class="mute small">${L.seed ? 'Reprise de tes notes d’avant' : day(L.start, { weekday: 'long', day: 'numeric', month: 'long' }) + (L.end > L.start ? ` · ${Math.max(1, Math.round((L.end - L.start) / 6e4))} min` : '')}</p></div></header>
-      ${cards(L)}<label class="fin">Note sur la séance<textarea id="lnote" class="court" data-in="lnote" maxlength="500" placeholder="Ex. mal dormi, épaule sensible">${esc(L.note ?? '')}</textarea></label><div class="fin"><button class="btn ghost warn wide" data-a="delLog" data-id="${L.id}">Supprimer de l’historique</button></div>`;
+      ${cards(L)}${L.seed ? '' : `<button class="btn wide fin" data-a="partager" data-id="${L.id}">Partager en image</button>`}<label class="fin">Note sur la séance<textarea id="lnote" class="court" data-in="lnote" maxlength="500" placeholder="Ex. mal dormi, épaule sensible">${esc(L.note ?? '')}</textarea></label><div class="fin"><button class="btn ghost warn wide" data-a="delLog" data-id="${L.id}">Supprimer de l’historique</button></div>`;
   },
 
   modif(id) {
@@ -304,6 +314,7 @@ const VIEWS = {
       <ul class="list">${s.ex.map((x, i) => `<li><div class="li" style="gap:8px"><button class="t" style="text-align:start;min-height:44px" data-a="editEx" data-id="${x.id}"><b>${esc(x.name)}</b><span class="mute small">${plur(x.sets, 'série')}${x.hi ? ` de ${rangeTxt(x)}` : ''} · ${loadTxt(x).toLowerCase()} · repos ${mmss(x.rest)}</span></button>
         <span class="move"><button class="ico" data-a="move" data-id="${x.id}" data-d="-1" aria-label="Monter ${esc(x.name)}" ${i ? '' : 'style="visibility:hidden"'}>${ico('up')}</button><button class="ico" data-a="move" data-id="${x.id}" data-d="1" aria-label="Descendre ${esc(x.name)}" ${i < s.ex.length - 1 ? '' : 'style="visibility:hidden"'}>${ico('down')}</button></span></div></li>`).join('')}</ul>
       <div class="stack" style="margin-top:18px"><button class="btn ${s.ex.length ? '' : 'main'} wide" data-a="addEx" data-id="${s.id}">Ajouter un exercice</button>
+      ${s.ex.length ? `<button class="btn wide" data-a="dupli" data-id="${s.id}">Dupliquer la séance</button>` : ''}
       <button class="btn ghost warn wide" data-a="delSession" data-id="${s.id}">Supprimer la séance</button></div>`;
   },
 
@@ -341,7 +352,7 @@ const VIEWS = {
 
   historique() {
     const L = [...S.logs].reverse(), wk = S.logs.filter(l => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return l.start >= d; }).length;
-    return head('Historique') + (L.length ? `<p class="mute">${wk ? plur(wk, 'séance') + ' cette semaine' : 'Pas encore de séance cette semaine'}</p>
+    return head('Historique') + (L.length ? `<p class="mute">${wk ? plur(wk, 'séance') + ' cette semaine' : 'Pas encore de séance cette semaine'}${suite() > 1 ? ` · ${suite()} semaines d’affilée` : ''}</p>
       <ul class="list" style="margin-top:8px">${L.map(l => { const n = l.items.flatMap(i => i.reps).filter(r => r != null).length; return `<li><button data-a="go" data-h="log-${l.id}"><span class="t"><b>${esc(l.name)}</b><span class="mute small">${day(l.start, { weekday: 'long', day: 'numeric', month: 'long' })}</span></span><span class="r">${plur(n, 'série')}<small class="mute">${l.end > l.start ? Math.max(1, Math.round((l.end - l.start) / 6e4)) + ' min' : ''}</small></span></button></li>`; }).join('')}</ul>`
       : '<div class="empty"><h2>Aucune séance terminée</h2><p>Ta première séance apparaîtra ici.</p></div>');
   },
@@ -412,7 +423,8 @@ function cards(L) {
       <svg class="etat ${k === n ? 'fait' : ''}" viewBox="0 0 28 28" role="img" aria-label="${k} sur ${n} notées"><circle cx="14" cy="14" r="11.5"/>${k === n ? '<path d="m9 14.5 3.5 3.5 7-8"/>' : k ? `<circle class="v" cx="14" cy="14" r="11.5" pathLength="100" stroke-dasharray="${k / n * 100} 100"/>` : ''}</svg></div>
       <div class="info"><button class="charge" id="c-${i}" data-a="opt" data-i="${i}" aria-label="${esc(loadTxt(it))}, modifier">${loadTxt(it)}${up ? ` <span class="up">+${fr(it.load - p.load)} kg</span>` : ''}${ico('pen')}</button>
       <span class="${p ? '' : 'mute'}">${p ? `Dernière : ${repsTxt(p)}${same ? '' : ` à ${p.unit === 'pdc' ? '+' : ''}${fr(p.load)} kg`}` : 'Première fois'}</span></div>
-      ${monte ? '<p class="up small astuce">Haut de la fourchette atteint la dernière fois : tu peux monter la charge.</p>' : ''}${x?.note ? `<p class="memo">${esc(x.note)}</p>` : ''}
+      ${monte ? `<div class="conseil"><p class="up small">${x.sec && !it.load ? 'Haut de la fourchette atteint la dernière fois : vise plus long.' : 'Haut de la fourchette atteint la dernière fois.'}</p>${x.sec && !it.load ? '' : `<button class="btn" data-a="monter" data-i="${i}">Passer à ${it.unit === 'pdc' ? '+' : ''}${fr(it.load + pas(it))} kg</button>`}</div>` : ''}${x?.note ? `<p class="memo">${esc(x.note)}</p>` : ''}
+      ${it.warm?.length || (nx?.i === i && !k) ? `<button class="lien chauffe" id="w-${i}" data-a="warm" data-i="${i}">${it.warm?.length ? `<span><span class="mute">Échauffement :</span> ${warmTxt(it)}</span>${ico('pen')}` : '+ Échauffement'}</button>` : ''}
       <div class="sets" style="grid-template-columns:repeat(${Math.min(n, 5)},minmax(0,1fr))">${it.reps.map((r, j) => {
         const isN = nx && nx.i === i && nx.k === j, c = r != null ? ld(it, j) : proposee(it, j, p), q = p && ld(p, j) === c ? p.reps[j] : null, d = r != null && q != null ? r - q : null, R = r != null && record(it, j, av);
         const autre = c !== it.load ? fr(c) + ' kg' : '';
@@ -420,6 +432,22 @@ function cards(L) {
           ? `<b>${r}${it.sec ? '<i>s</i>' : ''}</b>${autre ? `<small>${autre}</small>` : ''}${autre && d == null && !R ? '' : `<small class="${d > 0 || R ? 'up' : ''}">${R ? 'Record' : d == null ? (it.sec ? 'tenu' : 'reps') : d > 0 ? '+' + d : d < 0 ? '−' + -d : 'pareil'}</small>`}` : `<small>Série ${j + 1}</small><span>${isN ? 'Noter' : it.sec ? 'Durée' : 'Reps'}</span>${autre ? `<small>${autre}</small>` : ''}`}</button>`;
       }).join('')}</div></section>`;
   }).join('') + '</div>';
+}
+// Palier habituel pour monter : 2 kg par haltère, 2,5 kg sinon, 1 kg quand c'est léger
+const pas = it => it.unit === 'pdc' ? 2.5 : it.load < 10 ? 1 : it.unit === 'kg/main' ? 2 : 2.5;
+const warmTxt = it => it.warm.map(([l, r]) => (l ? fr(l) + ' kg × ' : '') + r + (it.sec ? ' s' : l ? '' : ' reps')).join(' · ');
+// Échauffement conseillé : celui de la dernière fois à la même charge, sinon 50 %, 70 % puis 85 %
+function warmIdee(it, p) {
+  const n = it.warm?.length ?? 0, a = p?.load === it.load && p.warm?.[n]; if (a) return a;
+  const [q, r] = [[.5, 10], [.7, 6], [.85, 3]][Math.min(n, 2)], u = it.load < 10 ? 1 : it.unit === 'kg/main' ? 2 : 2.5;
+  return it.unit === 'pdc' || it.sec || !it.load ? [0, it.sec ? 20 : 10] : [Math.round(it.load * q / u) * u, r];
+}
+function warmSheet(i) {
+  const L = current(), it = L.items[i], W = it.warm ?? [], [l, r] = warmIdee(it, prev(it, L)), vals = Array.from({ length: it.sec ? 12 : 20 }, (_, n) => it.sec ? n * 5 + 5 : n + 1);
+  open(title('Échauffement', esc(it.name) + '. Ne compte ni dans les records ni dans la progression.') +
+    (W.length ? `<ul class="list">${W.map(([a, b], k) => `<li><div class="li"><span class="t"><b>${a ? fr(a) + ' kg × ' : ''}${b}${it.sec ? ' s' : a ? '' : ' reps'}</b></span><button class="ico" style="background:var(--iron)" data-a="warmDel" data-i="${i}" data-k="${k}" aria-label="Retirer cette série d’échauffement">${ico('x')}</button></div></li>`).join('')}</ul>` : '') +
+    (W.length >= 8 ? '' : `<div class="lab">Charge<div class="step"><button data-a="rl" data-d="-2.5">−2,5</button><button data-a="rl" data-d="-1">−1</button><input id="rl" inputmode="decimal" aria-label="Charge d’échauffement en kilos" value="${fr(l)}" autocomplete="off"><button data-a="rl" data-d="1">+1</button><button data-a="rl" data-d="2.5">+2,5</button></div></div>
+    <div class="lab">${it.sec ? 'Secondes' : 'Reps'}<div class="reps" role="group" aria-label="${it.sec ? 'Secondes' : 'Nombre de reps'}">${vals.map(n => `<button data-a="warmAdd" data-i="${i}" data-n="${n}" class="${n === r ? 'vise' : ''}">${n}</button>`).join('')}</div></div>`));
 }
 // Charge proposée : celle de cette série la dernière fois, si la charge de base n'a pas changé
 const proposee = (it, k, p) => it.loads?.[k] ?? (p && p.load === it.load && p.reps[k] != null ? ld(p, k) : it.load);
@@ -501,17 +529,27 @@ function exSheet(o) {
   open(title(D.live ? x.name : D.isNew ? 'Nouvel exercice' : 'Modifier l’exercice') +
     (D.live ? '' : `<label>Nom<input id="xn" list="names" value="${esc(x.name)}" maxlength="80" autocomplete="off" placeholder="Ex. Tirage vertical"></label><datalist id="names">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`) +
     `<div class="lab">Charge<div class="step"><button data-a="dl" data-d="-2.5">−2,5</button><button data-a="dl" data-d="-1">−1</button><input id="xl" inputmode="decimal" aria-label="Charge en kilos" value="${fr(x.load)}" autocomplete="off"><button data-a="dl" data-d="1">+1</button><button data-a="dl" data-d="2.5">+2,5</button></div>
-      <div class="seg" role="group" aria-label="Unité">${Object.entries(UNITS).map(([u, t]) => `<button data-a="du" data-u="${u}" aria-pressed="${x.unit === u}">${u === 'pdc' ? 'corps + kg' : t}</button>`).join('')}</div></div>
+      <div class="seg" role="group" aria-label="Unité">${Object.entries(UNITS).map(([u, t]) => `<button data-a="du" data-u="${u}" aria-pressed="${x.unit === u}">${u === 'pdc' ? 'corps + kg' : t}</button>`).join('')}</div>
+      <div id="dq" ${x.unit === 'kg' ? '' : 'hidden'}><button class="lien" data-a="disques">Quels disques mettre ?</button></div></div>
     <div class="two"><div class="lab">Séries<div class="step s"><button data-a="ds" data-d="-1" aria-label="Une série de moins">−</button><output id="xs">${x.sets}</output><button data-a="ds" data-d="1" aria-label="Une série de plus">+</button></div></div>
     <div class="lab">Repos<div class="step s"><button data-a="dr" data-d="-15" aria-label="15 secondes de moins">−</button><output id="xr">${mmss(x.rest)}</output><button data-a="dr" data-d="15" aria-label="15 secondes de plus">+</button></div></div></div>
     ${D.past ? '' : `<div class="lab">Compter en<div class="seg" role="group" aria-label="Compter en"><button data-a="dc" data-v="" aria-pressed="${!x.sec}">Reps</button><button data-a="dc" data-v="1" aria-pressed="${!!x.sec}">Secondes</button></div></div>
     <div class="lab"><span id="xt">${x.sec ? 'Secondes visées' : 'Reps visées'}</span><div class="fourch"><input id="xa" inputmode="numeric" aria-label="Minimum" value="${x.lo || ''}" placeholder="8" autocomplete="off"><span class="mute">à</span><input id="xb" inputmode="numeric" aria-label="Maximum" value="${x.hi || ''}" placeholder="12" autocomplete="off"></div></div>`}
     ${D.past ? '' : `<label>Note<input id="xo" value="${esc(x.note)}" maxlength="300" autocomplete="off" placeholder="Ex. banc cran 3, prise neutre"></label>`}
     <button class="btn main" data-a="exOk">${D.isNew ? 'Ajouter' : 'Enregistrer'}</button>
+    ${D.i == null ? '' : `<button class="btn" data-a="warm" data-i="${D.i}">Noter un échauffement</button>`}
     ${D.i == null ? '' : D.sub ? (D.fait ? '' : `<button class="btn ghost" data-a="revenir" data-i="${D.i}">Remettre l’exercice prévu</button>`) : `<button class="btn ghost" data-a="rempl" data-i="${D.i}">Remplacer pour aujourd’hui</button>`}
     ${D.del ? `<button class="btn ghost warn" data-a="exDel">Supprimer l’exercice</button>` : ''}`,
     () => { const d = D; D = null; if (d && !d.isNew) { d.ok(d.x); save(); render(); } });
   if (D.isNew) $('#xn')?.focus();
+}
+// Disques à mettre de chaque côté de la barre
+function disques(ouvre) {
+  const el = $('#dq'); if (!el || (!ouvre && !el.dataset.on)) return; el.dataset.on = 1;
+  const B = S.prefs.barre; let c = (num($('#xl').value) - B) / 2; const D1 = [];
+  if (c > 0) for (const p of [25, 20, 15, 10, 5, 2.5, 1.25]) while (c >= p - 1e-9) { D1.push(p); c -= p; }
+  el.innerHTML = `<div class="seg" role="group" aria-label="Poids de la barre">${BARRES.map(b => `<button data-a="barre" data-b="${b}" aria-pressed="${b === B}">Barre ${b} kg</button>`).join('')}</div>
+    <p role="status" class="disques">${c < 0 ? 'C’est plus léger que la barre.' : !D1.length && c < .01 ? 'La barre seule.' : `${D1.length ? `<b>${D1.map(fr).join(' + ')}</b> de chaque côté` : 'Aucun disque ne convient'}${c > .01 ? `<br><span class="mute">Il manque ${fr(c * 2)} kg au total : pas de disques assez petits.</span>` : ''}`}</p>`;
 }
 function readDraft() {
   if (!D) return;
@@ -685,6 +723,61 @@ function commence(L) {
   if (S.active) { open(title('Une séance est déjà en cours', esc(S.active.name) + '. Termine-la avant d’en commencer une autre.') + '<button class="btn main" data-a="resume">Revenir à cette séance</button><button class="btn" data-a="close">Fermer</button>'); return false; }
   L.start = Date.now(); S.active = L; tab = L.sid; navigator.storage?.persist?.().catch(() => {}); return true;
 }
+/* ───────── Bilan de fin de séance ───────── */
+const duree = L => L.end > L.start ? Math.max(1, Math.round((L.end - L.start) / 6e4)) : 0;
+const dureeTxt = m => m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0');
+function bilan(L) {
+  const records = L.items.flatMap(it => { const av = hist(it, L), R = it.reps.map((r, k) => record(it, k, av) ? k : -1).filter(k => k >= 0); return R.length ? [{ it, k: R.at(-1) }] : []; });
+  return { min: duree(L), series: L.items.flatMap(i => i.reps).filter(r => r != null).length, records,
+    kg: Math.round(L.items.filter(i => !i.sec).reduce((n, i) => n + pairs(i).reduce((a, [l, r]) => a + l * r, 0) * (i.unit === 'kg/main' ? 2 : 1), 0)) };
+}
+const recTxt = ({ it, k }) => `${ld(it, k) ? fr(ld(it, k)) + ' kg × ' : ''}${it.reps[k]}${it.sec ? ' s' : ld(it, k) ? '' : ' reps'}`;
+function bilanSheet(L) {
+  const b = bilan(L), n = nextSession(), mieux = L.items.filter(it => trend(prev(it, L), it)?.up).length; image(L).catch(() => {}); // prête avant qu'il touche « Partager »
+  open(title('Séance enregistrée', n && S.sessions.length > 1 ? `La prochaine : ${esc(n.name || label(n))}` : '') +
+    `<div class="facts bilan">${b.min ? `<div><b>${dureeTxt(b.min)}</b><span class="mute small">durée</span></div>` : ''}<div><b>${b.series}</b><span class="mute small">${b.series > 1 ? 'séries' : 'série'}</span></div>${b.kg ? `<div><b>${grand(b.kg)} kg</b><span class="mute small">soulevés</span></div>` : ''}</div>
+    ${b.records.length ? `<div><h3 class="up">${plur(b.records.length, 'record')}</h3><ul class="list">${b.records.map(r => `<li><div class="li"><span class="t"><b>${esc(r.it.name)}</b></span><span class="r up">${recTxt(r)}</span></div></li>`).join('')}</ul></div>` : mieux ? `<p>${plur(mieux, 'exercice')} en progrès par rapport à la dernière fois.</p>` : ''}
+    <button class="btn main" data-a="close">Terminé</button><button class="btn" data-a="partager" data-id="${L.id}">Partager en image</button>`);
+}
+// Sans les séries laissées vides
+const faites = it => { const K = it.reps.flatMap((r, k) => r == null ? [] : [k]); return { ...it, reps: K.map(k => it.reps[k]), loads: K.map(k => ld(it, k)) }; };
+const images = new Map();
+function image(L) { // une image par séance, refaite si la séance a changé
+  const cle = JSON.stringify(L); if (!images.has(cle)) { images.clear(); images.set(cle, dessine(L)); images.get(cle).catch(() => images.delete(cle)); }
+  return images.get(cle);
+}
+async function dessine(L) {
+  await Promise.all(['400', '600', '700', 'italic 700'].map(f => document.fonts.load(f + ' 40px Barlow')));
+  const N = L.items.length > 7 ? 6 : L.items.length, W = 1080, H = Math.max(1080, 590 + (N < L.items.length ? N + 1 : N) * 104 + 20), M = 84, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d'), b = bilan(L);
+  const txt = (t, x, y, font, coul, max, align = 'left') => { g.font = font + ' Barlow, sans-serif'; g.fillStyle = coul; g.textAlign = align; if (max && g.measureText(t).width > max) { while (t.length > 1 && g.measureText(t + '…').width > max) t = t.slice(0, -1); t = t.trimEnd() + '…'; } g.fillText(t, x, y); return g.measureText(t).width; };
+  g.fillStyle = '#0a0a0c'; g.fillRect(0, 0, W, H);
+  [[760, 70, '#cf2a42'], [862, 26, '#ff5a70'], [920, 118, '#8f1c2e'], [1070, 60, '#cf2a42']].forEach(([x, l, f]) => { g.fillStyle = f; g.beginPath(); g.moveTo(x + 150, 0); g.lineTo(x + 150 + l, 0); g.lineTo(x + l - 110, 400); g.lineTo(x - 110, 400); g.fill(); });
+  const f = g.createLinearGradient(0, 120, 0, 400); f.addColorStop(0, '#0a0a0c00'); f.addColorStop(1, '#0a0a0c'); g.fillStyle = f; g.fillRect(0, 0, W, 401);
+  const o = g.createLinearGradient(420, 0, 960, 0); o.addColorStop(0, '#0a0a0c'); o.addColorStop(1, '#0a0a0c00'); g.fillStyle = o; g.fillRect(0, 0, W, 401);
+  g.fillStyle = '#cf2a42'; g.fillRect(0, 0, 16, H);
+  txt(day(L.start, { weekday: 'long', day: 'numeric', month: 'long' }), M, 150, '600 38px', '#ff5a70');
+  let t = 92; g.font = `700 ${t}px Barlow`; while (t > 52 && g.measureText(L.name).width > W - 2 * M) g.font = `700 ${--t}px Barlow`;
+  txt(L.name, M, 252, `700 ${t}px`, '#fff', W - 2 * M);
+  const F = [...(b.min ? [[dureeTxt(b.min), 'durée']] : []), [String(b.series), b.series > 1 ? 'séries' : 'série'], ...(b.kg ? [[grand(b.kg) + ' kg', 'soulevés']] : [])], lw = (W - 2 * M - 24 * (F.length - 1)) / F.length;
+  F.forEach(([v, n], i) => { const x = M + i * (lw + 24); g.fillStyle = '#17171c'; g.beginPath(); g.roundRect ? g.roundRect(x, 326, lw, 176, 28) : g.rect(x, 326, lw, 176); g.fill(); txt(v, x + 30, 416, '700 62px', '#fff', lw - 44); txt(n, x + 30, 466, '400 34px', '#a7a2b2'); });
+  const rec = new Map(b.records.map(r => [r.it, r]));
+  L.items.slice(0, N).forEach((it, i) => {
+    const y = 590 + i * 104, r = rec.get(it), w = r ? txt('Record', W - M, y, '700 36px', '#5fd08a', 0, 'right') + 30 : 0;
+    txt(it.name, M, y, '600 40px', '#fff', W - 2 * M - w); txt(`${loadTxt(it)} · ${repsTxt(faites(it))}`, M, y + 42, '400 33px', '#a7a2b2', W - 2 * M);
+  });
+  if (N < L.items.length) txt(`et ${L.items.length - N} autres exercices`, M, 590 + N * 104, '400 36px', '#a7a2b2');
+  const blob = await new Promise((ok, non) => c.toBlob(b => b ? ok(b) : non(new Error('image')), 'image/png'));
+  return new File([blob], 'ma-seance.png', { type: 'image/png' });
+}
+// Séance jamais terminée : on propose de la clore à l'heure de la dernière série
+let ignoree = '';
+function oubliee() {
+  const A = S.active; if (!A || sheet.open || document.hidden || ignoree === A.id || !A.items.some(done)) return;
+  const t = A.last || A.start; if (Date.now() - t < 108e5) return;
+  ignoree = A.id;
+  open(title('Tu as oublié de terminer ta séance ?', `${esc(A.name)}. Dernière série notée ${ago(t)} à ${new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}.`) +
+    `<button class="btn main" data-a="keep" data-end="${t}">Enregistrer, finie à cette heure-là</button><button class="btn" data-a="close">Je continue la séance</button>`);
+}
 const ACT = {
   go: d => go(d.h),
   close: () => sheet.close(),
@@ -705,11 +798,35 @@ const ACT = {
     else if (!it.load && it.unit !== 'pdc' && it.reps.filter(r => r != null).length === 1) { it.load = v; const x = L === S.active && exo(it.xid); if (x) x.load = v; } // première charge connue
     else setLd(it, +d.k, v);
     if (L === S.active) {
-      if (n != null) L.cur = +d.i;
+      if (n != null) { L.cur = +d.i; L.last = Date.now(); }
       if (n != null && was == null) { unlock(); if (nextSet()) startRest(it.rest); else S.timer = null; }
     }
     save(); sheet.close(); render();
+    const nx = L === S.active && n != null && was == null ? nextSet() : null; // exercice fini : on montre le suivant
+    if (nx && nx.i !== +d.i) document.getElementById(`p-${nx.i}-${nx.k}`)?.closest('.exo').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
     if (L === S.active && n != null && was == null && record(it, +d.k, hist(it))) toast(`Record ! ${v ? fr(v) + ' kg × ' : ''}${n}${it.sec ? ' s' : ' reps'}`);
+  },
+  warm(d) { if (D) { readDraft(); const x = D; D = null; onClose = null; x.ok(x.x); save(); render(); } warmSheet(+d.i); },
+  warmAdd(d) {
+    const L = current(), it = L.items[+d.i], v = num($('#rl').value); if (!commence(L)) return;
+    (it.warm ??= []).push([v, +d.n]);
+    if (L === S.active) { L.cur = +d.i; L.last = Date.now(); unlock(); startRest(Math.min(60, it.rest)); }
+    save(); sheet.close(); render();
+  },
+  warmDel(d) { const it = current().items[+d.i]; it.warm.splice(+d.k, 1); if (!it.warm.length) delete it.warm; save(); render(); warmSheet(+d.i); },
+  monter(d) {
+    const it = current().items[+d.i], x = exo(it.xid); if (!x) return;
+    const u = shot(); x.load = it.load + pas(it); sync(); save(); render(); toast(`${x.name} : ${loadTxt(x).toLowerCase()}`, u);
+  },
+  dupli(d) {
+    const s = session(d.id), c = { ...s, id: uid(), name: (s.name || 'Séance') + ' (copie)', ex: s.ex.map(x => ({ ...x, id: uid() })) };
+    S.sessions.splice(S.sessions.indexOf(s) + 1, 0, c); tab = c.id; save(); go('modif-' + c.id); scrollTo(0, 0); toast('Séance dupliquée. Change son nom si tu veux.');
+  },
+  async partager(d) {
+    const L = S.logs.find(l => l.id === d.id); if (!L) return;
+    let f; try { f = await image(L); } catch { return toast('L’image n’a pas pu être créée.'); }
+    if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch (e) { if (e.name !== 'AbortError') toast('Le partage n’a pas marché. Réessaie.'); } return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('Image téléchargée');
   },
   rl(d) { $('#rl').value = fr(Math.max(0, num($('#rl').value) + +d.d)); },
   dc(d, b) { D.x.sec = !!d.v; b.parentNode.querySelectorAll('button').forEach(e => e.setAttribute('aria-pressed', e === b)); $('#xt').textContent = d.v ? 'Secondes visées' : 'Reps visées'; },
@@ -725,7 +842,7 @@ const ACT = {
     const L = current(), it = L.items[+d.i], n = norm(name); if (!commence(L)) return;
     const src = S.logs.flatMap(l => l.items).findLast(i => norm(i.name) === n) ?? S.sessions.flatMap(s => s.ex).find(x => norm(x.name) === n);
     const faites = it.reps.filter(r => r != null).length;
-    const neuf = { xid: uid(), name, load: src?.load ?? 0, unit: src?.unit ?? 'kg', rest: it.rest, reps: Array(Math.max(1, it.reps.length - faites)).fill(null), sub: it.sub ?? it.xid, ...(src?.sec ? { sec: true } : {}) };
+    const neuf = { xid: uid(), name, load: src?.load ?? 0, unit: src?.unit ?? 'kg', rest: it.rest, reps: Array(Math.max(1, it.reps.length - faites)).fill(null), sub: it.sub ?? it.xid, ...(src?.sec ? { sec: true } : {}), ...(!faites && it.warm ? { warm: it.warm } : {}) };
     if (faites) it.reps = taille(it.reps, 0);
     L.items.splice(+d.i, 1, ...(faites ? [it] : []), neuf); L.cur = L.items.indexOf(neuf);
     save(); sheet.close(); render();
@@ -753,10 +870,9 @@ const ACT = {
       <label>Note sur la séance<textarea id="snote" class="court" data-in="lnote" maxlength="500" placeholder="Ex. mal dormi, épaule sensible">${esc(A.note ?? '')}</textarea></label>
       <button class="btn main" data-a="keep">Enregistrer la séance</button><button class="btn" data-a="close">Continuer</button><button class="btn ghost warn" data-a="drop">Abandonner sans enregistrer</button>`);
   },
-  keep() {
-    const A = S.active; A.end = Date.now(); delete A.cur; A.items = A.items.filter(done);
-    S.logs.push(A); S.active = null; S.timer = null; tab = null; save(); sheet.close(); go('accueil'); scrollTo(0, 0);
-    const n = nextSession(); toast('Séance enregistrée' + (n && S.sessions.length > 1 ? `. La prochaine : ${n.name || label(n)}` : ''));
+  keep(d) {
+    const A = S.active; A.end = +d.end || Date.now(); delete A.cur; delete A.last; A.items = A.items.filter(done);
+    S.logs.push(A); S.active = null; S.timer = null; tab = null; save(); sheet.close(); go('accueil'); scrollTo(0, 0); bilanSheet(A);
   },
   drop() { const u = shot(); S.active = null; S.timer = null; save(); sheet.close(); go('accueil'); toast('Séance abandonnée', u); },
   addSession() { const s = newSession(); S.sessions.push(s); tab = s.id; save(); go('modif-' + s.id); },
@@ -772,8 +888,10 @@ const ACT = {
     if (D.isNew) { if (!D.x.name) { $('#xn').focus(); $('#xn').placeholder = 'Donne-lui un nom'; return; } D.ok(D.x); D = null; save(); sheet.close(); render(); } else sheet.close();
   },
   exDel() { const d = D; D = null; d.del(); save(); sheet.close(); render(); },
-  dl(d) { $('#xl').value = fr(Math.max(0, num($('#xl').value) + +d.d)); },
-  du(d, b) { D.x.unit = d.u; b.parentNode.querySelectorAll('button').forEach(e => e.setAttribute('aria-pressed', e === b)); },
+  dl(d) { $('#xl').value = fr(Math.max(0, num($('#xl').value) + +d.d)); disques(); },
+  disques() { disques(true); },
+  barre(d) { S.prefs.barre = +d.b; save(); disques(true); },
+  du(d, b) { D.x.unit = d.u; $('#dq').hidden = d.u !== 'kg'; b.parentNode.querySelectorAll('button').forEach(e => e.setAttribute('aria-pressed', e === b)); },
   ds(d) { D.x.sets = clamp(D.x.sets + +d.d, 1, 12); $('#xs').textContent = D.x.sets; },
   dr(d) { D.x.rest = clamp(D.x.rest + +d.d, 0, 900); $('#xr').textContent = mmss(D.x.rest); },
   move(d) { const s = S.sessions.find(s => s.ex.some(x => x.id === d.id)), i = s.ex.findIndex(x => x.id === d.id), j = i + +d.d; if (!s.ex[j]) return; [s.ex[i], s.ex[j]] = [s.ex[j], s.ex[i]]; sync(); save(); render(); },
@@ -842,6 +960,7 @@ document.addEventListener('change', async e => {
   if (e.target.id !== 'file' || !e.target.files[0]) return;
   const t = await e.target.files[0].text(); location.hash = 'importer'; render(); $('#paste').value = t; showFound();
 });
+document.addEventListener('input', e => { if (e.target.id === 'xl') disques(); });
 document.addEventListener('focusin', e => { if (/^x[lab]$/.test(e.target.id)) setTimeout(() => e.target.select?.(), 0); });
 // Lit le brouillon juste avant la fermeture (croix, fond, Échap)
 sheet.addEventListener('cancel', readDraft);
@@ -854,16 +973,25 @@ load();
 dernier = JSON.stringify(pourNuage());
 render();
 nuage.sync();
+const NEUF = { 8: [
+  '<b>Échauffement</b> : note ces séries à part, elles ne comptent pas dans les records.',
+  '<b>Monter la charge</b> : un bouton le propose quand tu as atteint le haut de la fourchette.',
+  '<b>Bilan de fin de séance</b>, à partager en image.',
+  '<b>Quels disques mettre</b> : touche la charge d’un exercice à la barre.'
+] };
 // Mises à jour : cherchées pendant que l'appli est ouverte, puis proposées dans une fenêtre
 function annonce() {
   if (!nouvelle || document.hidden || sheet.open || Date.now() < plusTard || Date.now() - touche < 1200 || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   open(title('Nouvelle version disponible', S.active ? 'Ta séance en cours et ton chrono sont gardés.' : 'Tes séances sont gardées.') +
     '<button class="btn main" data-a="maj">Mettre à jour</button><button class="btn ghost" data-a="close">Plus tard</button>', () => { plusTard = Date.now() + 36e5; render(); });
 }
+oubliee(); document.addEventListener('visibilitychange', oubliee);
 document.addEventListener('pointerdown', () => { touche = Date.now(); }, true);
 try {
   const v = localStorage.getItem(KEY + '-version'); localStorage.setItem(KEY + '-version', VERSION);
-  if (v && +v < VERSION) toast('L’appli est à jour (version ' + VERSION + ')');
+  const neuf = v ? Object.keys(NEUF).filter(n => n > +v && n <= VERSION).flatMap(n => NEUF[n]) : [];
+  if (neuf.length) open(title('Quoi de neuf') + `<ul class="neuf">${neuf.map(t => `<li>${t}</li>`).join('')}</ul><button class="btn main" data-a="close">C’est parti</button>`);
+  else if (v && +v < VERSION) toast('L’appli est à jour (version ' + VERSION + ')');
 } catch {}
 if (!framed && 'serviceWorker' in navigator && /^https:|^http:\/\/localhost/.test(location.href)) {
   let avant = !!navigator.serviceWorker.controller, reg = null;
