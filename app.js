@@ -1,7 +1,7 @@
 'use strict';
 {
 /* ───────── Outils ───────── */
-const VERSION = 6; // même numéro que CACHE dans sw.js
+const VERSION = 7; // même numéro que CACHE dans sw.js
 const KEY = 'ma-seance-v1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -143,21 +143,24 @@ function blocNuage() {
   const form = `<form id="fcompte" class="stack"><label>E-mail<input id="cmail" type="email" name="email" autocomplete="username" autocapitalize="off" required value="${esc(c?.email ?? '')}"></label>
     <label>Mot de passe<input id="cpass" type="password" name="password" autocomplete="current-password" minlength="8" required></label>
     <p id="cmsg" class="warn small" role="alert" hidden></p>
-    <button class="btn main" value="in">Me connecter</button>${c ? '' : '<button class="btn" value="up">Créer mon compte</button>'}</form>`;
+    <button class="btn main" value="in">Me connecter</button>${c ? '' : '<button class="btn" value="up">Créer mon compte</button>'}<button type="button" class="btn ghost" data-a="oubli">Mot de passe oublié ?</button></form>`;
   return `<div class="lab" id="nuage">Sauvegarde en ligne${c?.connecte
-    ? `<p class="mute small" style="font-weight:400">${ETATS[c.etat]}<br>Compte : ${esc(c.email)}</p><button class="btn ghost" data-a="deco">Me déconnecter</button>`
+    ? `<p class="mute small" style="font-weight:400">${ETATS[c.etat]}<br>Compte : ${esc(c.email)}</p><button class="btn" data-a="mdp">Changer mon mot de passe</button><button class="btn ghost" data-a="deco">Me déconnecter</button>`
     : `<p class="mute small" style="font-weight:400">${c ? ETATS.reconnexion : 'Avec un compte, tu retrouves tout même si tu supprimes l’appli ou changes de téléphone. Mot de passe : 8 caractères au moins, laisse l’iPhone le retenir.'}</p>${form}`}</div>`;
 }
-const REFUS = { invalid_credentials: 'E-mail ou mot de passe incorrect.', user_already_exists: 'Ce compte existe déjà. Touche « Me connecter ».', email_exists: 'Ce compte existe déjà. Touche « Me connecter ».', weak_password: 'Mot de passe trop simple. Essaie plus long.', email_address_invalid: 'Cette adresse e-mail n’est pas acceptée.', validation_failed: 'Vérifie ton adresse e-mail.', signup_disabled: 'La création de compte est fermée.', email_not_confirmed: 'Ce compte attend une confirmation par e-mail.', over_request_rate_limit: 'Trop d’essais. Attends quelques minutes.', over_email_send_rate_limit: 'Trop d’essais. Attends une heure.' };
+const REFUS = { invalid_credentials: 'E-mail ou mot de passe incorrect.', user_already_exists: 'Ce compte existe déjà. Touche « Me connecter ».', email_exists: 'Ce compte existe déjà. Touche « Me connecter ».', weak_password: 'Mot de passe trop simple. Essaie plus long.', email_address_invalid: 'Cette adresse e-mail n’est pas acceptée.', validation_failed: 'Vérifie ton adresse e-mail.', signup_disabled: 'La création de compte est fermée.', email_not_confirmed: 'Ce compte attend une confirmation par e-mail.', same_password: 'C’est déjà ton mot de passe actuel.', reconnexion: 'Ta connexion a expiré. Reconnecte-toi, puis réessaie.', reauthentication_needed: 'Déconnecte-toi, reconnecte-toi, puis réessaie.', over_request_rate_limit: 'Trop d’essais. Attends quelques minutes.', over_email_send_rate_limit: 'Trop d’essais. Attends une heure.' };
 document.addEventListener('submit', async e => {
-  if (e.target.id !== 'fcompte') return;
+  const f = e.target, mdp = f.id === 'fmdp'; if (!mdp && f.id !== 'fcompte') return;
   e.preventDefault();
-  const f = e.target, up = e.submitter?.value === 'up', m = $('#cmsg'), b = [...f.querySelectorAll('button')];
+  const up = e.submitter?.value === 'up', m = f.querySelector('.warn'), b = [...f.querySelectorAll('button')];
   b.forEach(x => { x.disabled = true; }); m.hidden = true;
   try {
-    await nuage[up ? 'inscrire' : 'connecter']($('#cmail').value.trim(), $('#cpass').value);
-    document.activeElement?.blur(); render();
-    toast(nuage.compte?.etat === 'ok' ? 'Connecté. Tes données sont en ligne.' : 'Connecté. La sauvegarde suivra.');
+    if (mdp) { await nuage.changer($('#nmdp').value); sheet.close(); toast('Mot de passe changé'); }
+    else {
+      await nuage[up ? 'inscrire' : 'connecter']($('#cmail').value.trim(), $('#cpass').value);
+      document.activeElement?.blur(); render();
+      toast(nuage.compte?.etat === 'ok' ? 'Connecté. Tes données sont en ligne.' : 'Connecté. La sauvegarde suivra.');
+    }
   } catch (x) { m.textContent = REFUS[x.code] ?? (x.http ? 'Le service a refusé. Réessaie plus tard.' : 'Pas de réponse. Vérifie ton réseau.'); m.hidden = false; b.forEach(y => { y.disabled = false; }); }
 });
 
@@ -790,6 +793,20 @@ const ACT = {
   restore() { if (!found?.backup) return; const u = shot(); S = found.backup; found = null; save(); go('accueil'); toast('Sauvegarde restaurée', u); },
   wipe() { open(title('Tout effacer ?', 'Tes séances, ton historique et tes courbes disparaissent de ce téléphone' + (nuage.compte ? ' et de ta sauvegarde en ligne.' : '.')) + '<button class="btn" data-a="close">Garder mes données</button><button class="btn main" data-a="wipeOk">Tout effacer</button>'); },
   wipeOk() { const u = shot(); S = { v: 2, sessions: [], logs: [], active: null, timer: null, prefs: { ...PREFS } }; tab = null; save(); sheet.close(); go('accueil'); toast('Tout est effacé', u); },
+  mdp() {
+    open(title('Changer mon mot de passe', 'Tes autres téléphones devront se reconnecter avec le nouveau.') +
+      `<form id="fmdp" class="stack"><input type="email" name="email" autocomplete="username" value="${esc(nuage.compte?.email ?? '')}" readonly hidden>
+      <label>Nouveau mot de passe<input id="nmdp" type="password" name="password" autocomplete="new-password" minlength="8" required placeholder="8 caractères au moins"></label>
+      <button type="button" class="btn ghost" data-a="voir" aria-pressed="false">Voir ce que je tape</button>
+      <p class="warn small" role="alert" hidden></p><button class="btn main">Enregistrer</button></form>`);
+    $('#nmdp').focus();
+  },
+  voir(d, b) { const i = $('#nmdp'), v = i.type === 'password'; i.type = v ? 'text' : 'password'; b.textContent = v ? 'Cacher' : 'Voir ce que je tape'; b.setAttribute('aria-pressed', v); },
+  oubli() {
+    open(title('Mot de passe oublié') + `<p>Regarde d’abord dans les mots de passe enregistrés de ton iPhone, il l’a peut-être retenu.</p>
+      <p>Sinon, demande à la personne qui t’a envoyé l’appli de t’en donner un provisoire. Connecte-toi avec, puis touche « Changer mon mot de passe » ici, dans les réglages.</p>
+      <p class="mute">Tes séances en ligne ne sont pas perdues.</p><button class="btn main" data-a="close">J’ai compris</button>`);
+  },
   deco() { nuage.quitter(); render(); toast('Déconnecté. Tes données restent dans ce téléphone.'); },
   noImg() { img = ''; try { localStorage.removeItem(KEY + '-img'); } catch {} render(); },
   undo() { if (!snap) return; const { j, h } = snap; S = clean(JSON.parse(j)); snap = null; $('#toast').hidden = true; save(); restKey = ''; go(h); }

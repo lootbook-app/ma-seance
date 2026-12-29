@@ -86,6 +86,10 @@ function creerNuage({ url, cle, lire, ecrire, fusion, change }) {
     modifie() { if (!C) return; n++; if (!C.aEnvoyer) { C.aEnvoyer = true; garder(); } if (!C.rt) return; clearTimeout(minuteur); minuteur = setTimeout(sync, 1500); },
     connecter: (e, p) => entrer('/auth/v1/token?grant_type=password', e, p),
     inscrire: (e, p) => entrer('/auth/v1/signup', e, p),
+    async changer(password) {
+      await enCours; const o = async force => appel('/auth/v1/user', { method: 'PUT', corps: { password }, jeton: await jeton(force) });
+      try { await o(); } catch (e) { if (e.http !== 401) throw e; await o(true); }
+    },
     quitter() { const at = C?.at; clearTimeout(minuteur); C = null; garder(); etat = ''; if (at) appel('/auth/v1/logout?scope=local', { method: 'POST', jeton: at }).catch(() => {}); }
   };
 }
