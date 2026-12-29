@@ -1,7 +1,8 @@
 # Ma séance
 
 Carnet de musculation pour iPhone : séances, reps, chrono de repos, progression.
-Appli web installable, sans compte et sans serveur. Les données restent dans le téléphone.
+Appli web installable. Les données sont dans le téléphone, et en ligne (Supabase) si on crée un compte.
+La base s’installe avec `supabase/installation.sql`. `nuage.js` gère la sauvegarde en ligne.
 
 ## Mettre en ligne
 Il suffit d'héberger ce dossier tel quel, en HTTPS (GitHub Pages, Netlify, etc.). Rien à compiler.

@@ -1,8 +1,8 @@
 'use strict';
 // Sauvegarde en ligne (Supabase). L'adresse et la clé « publishable » sont publiques par nature :
 // ce sont les règles de supabase/installation.sql qui protègent les données. Ne jamais mettre ici la clé « secret ».
-const NUAGE_URL = '';
-const NUAGE_CLE = '';
+const NUAGE_URL = 'https://rufeuvwvqoczfektajpo.supabase.co';
+const NUAGE_CLE = 'sb_publishable_YPT0DUz78P_31sUjsjW58Q_3BBsrwWk';
 
 function creerNuage({ url, cle, lire, ecrire, fusion, change }) {
   const K = 'ma-seance-nuage';
